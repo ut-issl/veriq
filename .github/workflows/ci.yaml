@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -73,7 +73,7 @@ jobs:
           persist-credentials: false
 
       - name: Run rumdl
-        uses: rvben/rumdl@v0.3.2
+        uses: rvben/rumdl@v0.3.5
         with:
           version: "0.2.55"
           report-type: annotations
@@ -87,7 +87,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
 
@@ -121,7 +121,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: j178/prek-action@v3.1.0
+      - uses: j178/prek-action@v3.1.1
         with:
           # Follow the prek version bundled with the action (updated by Renovate).
           prek-version: latest-known
