@@ -73,7 +73,6 @@ from ._str_enum_with_doc import StrEnumWithDoc
 from ._subgraph import (
     AssumeEdge,
     DataEdge,
-    DefinitionId,
     DefinitionNode,
     DefinitionNotFoundError,
     InputBinding,

@@ -26,31 +26,15 @@ from inspect import isclass
 from typing import TYPE_CHECKING, Annotated, Any, get_args, get_origin
 
 from ._graph import topological_sort
-from ._ir import GraphSpec, NodeKind, build_graph_spec
+from ._ir import DefinitionId, GraphSpec, NodeKind, build_graph_spec
 from ._models import Project
-from ._path import ProjectPath, parse_path, parse_project_path
+from ._path import ProjectPath, parse_project_path
 from ._table import Table
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from ._ir import NodeSpec
-    from ._models import Calculation, Ref, Verification
-
-
-@dataclass(frozen=True, slots=True)
-class DefinitionId:
-    """Identity of a definition: a scope and a path root (`$`, `@name` or `?name`)."""
-
-    scope: str
-    root: str
-
-    @classmethod
-    def from_path(cls, path: ProjectPath) -> DefinitionId:
-        return cls(scope=path.scope, root=path.path.root)
-
-    def __str__(self) -> str:
-        return f"{self.scope}::{self.root}"
+    from ._ir import DefinitionSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,37 +167,10 @@ class UpstreamSubgraph:
 
 
 class DefinitionNotFoundError(KeyError):
-    """The requested target (or an assumed verification) does not name a definition in the graph."""
+    """The requested target (or a definition another one refers to) is not a definition in the graph."""
 
     def __str__(self) -> str:
         return str(self.args[0]) if self.args else ""
-
-
-_KIND_BY_SYMBOL = {"$": NodeKind.MODEL, "@": NodeKind.CALCULATION, "?": NodeKind.VERIFICATION}
-
-
-@dataclass(frozen=True, slots=True)
-class _Definition:
-    """What the reduction needs to know about one definition."""
-
-    kind: NodeKind
-    user_metadata: Mapping[str, Any]
-    outputs: tuple[ProjectPath, ...]
-    bindings: tuple[InputBinding, ...]
-    assumed: frozenset[DefinitionId]
-    unbound_sources: frozenset[DefinitionId] = frozenset()
-    """Definitions the IR lists as dependencies although no parameter binding refers to them."""
-
-    def sources(self) -> frozenset[DefinitionId]:
-        """Every definition this one reads data from."""
-        return self.unbound_sources | {DefinitionId.from_path(binding.ref) for binding in self.bindings}
-
-
-def _group_by_definition(spec: GraphSpec) -> dict[DefinitionId, list[NodeSpec]]:
-    groups: dict[DefinitionId, list[NodeSpec]] = {}
-    for node in spec.nodes.values():
-        groups.setdefault(DefinitionId.from_path(node.id), []).append(node)
-    return groups
 
 
 def _is_under(leaf: ProjectPath, ref: ProjectPath) -> bool:
@@ -232,52 +189,19 @@ def _is_table_type(type_: Any) -> bool:
     return isclass(origin) and issubclass(origin, Table)
 
 
-def _value_leaves(spec: GraphSpec) -> frozenset[ProjectPath]:
-    """Node IDs that carry a value: every node except the whole-table ones.
+def _value_leaves(spec: GraphSpec) -> dict[DefinitionId, tuple[ProjectPath, ...]]:
+    """Node IDs that carry a value, per definition: every node except the whole-table ones.
 
     `Table` fields appear in the IR as the whole table plus the nodes of each entry; only
     the latter (and non-table leaves) hold values. The whole table is recognised by its
     output type, so it is left out even when its entries have no leaves of their own
     (a table of empty models).
     """
-    return frozenset(path for path, node in spec.nodes.items() if not _is_table_type(node.output_type))
-
-
-def _bindings_of(leaves: list[NodeSpec], value_leaves: frozenset[ProjectPath]) -> tuple[InputBinding, ...]:
-    """Parameter bindings of a definition (all its leaves share `param_mapping`)."""
-    representative = leaves[0]
-    dependencies = frozenset().union(*(leaf.dependencies for leaf in leaves))
-    return tuple(
-        InputBinding(
-            param=param,
-            ref=ref,
-            leaves=frozenset(dep for dep in dependencies if dep in value_leaves and _is_under(dep, ref)),
-        )
-        for param, ref in representative.param_mapping.items()
-    )
-
-
-def _unbound_sources(
-    node_id: DefinitionId,
-    leaves: list[NodeSpec],
-    bindings: tuple[InputBinding, ...],
-) -> frozenset[DefinitionId]:
-    """Definitions among the IR dependencies of `leaves` that no binding refers to.
-
-    `build_graph_spec` derives the dependencies from the parameter references, so this is
-    empty for every spec it builds. A hand-built `GraphSpec` may list more.
-    """
-    bound = {DefinitionId.from_path(binding.ref) for binding in bindings}
-    dependencies = {DefinitionId.from_path(dep) for leaf in leaves for dep in leaf.dependencies}
-    return frozenset(dependencies - bound - {node_id})
-
-
-def _assumed_ids(leaves: list[NodeSpec]) -> frozenset[DefinitionId]:
-    assumed: set[DefinitionId] = set()
-    for leaf in leaves:
-        for path in leaf.engine_metadata.get("assumed_verification_paths", ()):
-            assumed.add(DefinitionId.from_path(path))
-    return frozenset(assumed)
+    leaves: dict[DefinitionId, list[ProjectPath]] = {}
+    for path, node in spec.nodes.items():
+        if not _is_table_type(node.output_type):
+            leaves.setdefault(node.definition_id, []).append(path)
+    return {definition_id: tuple(sorted(paths, key=str)) for definition_id, paths in leaves.items()}
 
 
 def _resolve_target(target: ProjectPath | str | DefinitionId) -> DefinitionId:
@@ -288,159 +212,102 @@ def _resolve_target(target: ProjectPath | str | DefinitionId) -> DefinitionId:
     return DefinitionId.from_path(target)
 
 
-def _definitions_from_spec(spec: GraphSpec, value_leaves: frozenset[ProjectPath]) -> dict[DefinitionId, _Definition]:
-    """One `_Definition` per definition that has at least one node in the IR."""
-    definitions: dict[DefinitionId, _Definition] = {}
-    for node_id, leaves in _group_by_definition(spec).items():
-        bindings = _bindings_of(leaves, value_leaves)
-        definitions[node_id] = _Definition(
-            kind=leaves[0].kind,
-            user_metadata=leaves[0].user_metadata,
-            outputs=tuple(sorted((leaf.id for leaf in leaves if leaf.id in value_leaves), key=str)),
-            bindings=bindings,
-            assumed=_assumed_ids(leaves),
-            unbound_sources=_unbound_sources(node_id, leaves, bindings),
-        )
-    return definitions
+class _Reducer:
+    """Collects definition-level nodes and edges while walking upstream of a target.
 
-
-def _leafless_definitions(
-    project: Project,
-    known: Mapping[DefinitionId, _Definition],
-    value_leaves: frozenset[ProjectPath],
-) -> dict[DefinitionId, _Definition]:
-    """Definitions of `project` that the IR has no node for, because their type has no leaves.
-
-    The typical case is an empty root model (`class ThermalModel(BaseModel): ...`) that
-    another scope references as a whole.
+    Reads the `GraphSpec` only: `definitions` says what exists and what each definition
+    declares, `nodes` gives the leaves a declared reference expands to.
     """
 
-    def bindings(dep_ppaths: Mapping[str, ProjectPath]) -> tuple[InputBinding, ...]:
-        return tuple(
-            InputBinding(param=param, ref=ref, leaves=frozenset(leaf for leaf in value_leaves if _is_under(leaf, ref)))
-            for param, ref in dep_ppaths.items()
-        )
-
-    def assumed(scope_name: str, refs: Iterable[Ref]) -> frozenset[DefinitionId]:
-        return frozenset(
-            DefinitionId(scope=ref.scope if ref.scope is not None else scope_name, root=parse_path(ref.path).root)
-            for ref in refs
-        )
-
-    leafless: dict[DefinitionId, _Definition] = {}
-    for scope_name, scope in project.scopes.items():
-        model_id = DefinitionId(scope=scope_name, root="$")
-        if model_id not in known:
-            leafless[model_id] = _Definition(
-                kind=NodeKind.MODEL,
-                user_metadata=scope.root_model_metadata,
-                outputs=(),
-                bindings=(),
-                assumed=frozenset(),
-            )
-        functions: list[tuple[str, NodeKind, Mapping[str, Calculation[Any, ...] | Verification[Any, ...]]]] = [
-            ("@", NodeKind.CALCULATION, scope.calculations),
-            ("?", NodeKind.VERIFICATION, scope.verifications),
-        ]
-        for symbol, kind, definitions in functions:
-            for name, definition in definitions.items():
-                node_id = DefinitionId(scope=scope_name, root=f"{symbol}{name}")
-                if node_id not in known:
-                    leafless[node_id] = _Definition(
-                        kind=kind,
-                        user_metadata=definition.metadata,
-                        outputs=(),
-                        bindings=bindings(definition.dep_ppaths),
-                        assumed=assumed(scope_name, definition.assumed_refs),
-                    )
-    return leafless
-
-
-class _Reducer:
-    """Collects definition-level nodes and edges while walking upstream of a target."""
-
-    def __init__(self, spec: GraphSpec, project: Project | None, *, follow_assumes: bool) -> None:
-        value_leaves = _value_leaves(spec)
-        self.definitions = _definitions_from_spec(spec, value_leaves)
-        if project is not None:
-            self.definitions.update(_leafless_definitions(project, self.definitions, value_leaves))
-        self.scope_names = frozenset(spec.scope_names)
+    def __init__(self, spec: GraphSpec, *, follow_assumes: bool) -> None:
+        self.spec = spec
+        self.value_leaves = _value_leaves(spec)
         self.follow_assumes = follow_assumes
         self.nodes: dict[DefinitionId, DefinitionNode] = {}
         self.data_edges: list[DataEdge] = []
         self.assume_edges: list[AssumeEdge] = []
 
-    def definition(self, node_id: DefinitionId) -> _Definition:
-        """Look up a definition that is known to exist because another definition reads it.
+    def definition(self, node_id: DefinitionId, *, referred_by: DefinitionId) -> DefinitionSpec:
+        """Look up a definition that `referred_by` reads or assumes."""
+        if node_id not in self.spec.definitions:
+            msg = f"Definition not found: {node_id} (referred to by {referred_by})"
+            raise DefinitionNotFoundError(msg)
+        return self.spec.definitions[node_id]
 
-        Without a `Project` (a bare `GraphSpec` was given) a definition without leaves has
-        no node to describe it, so only its kind, taken from the path symbol, is known.
-        """
-        if node_id not in self.definitions:
-            self.definitions[node_id] = _Definition(
-                kind=_KIND_BY_SYMBOL[node_id.root[0]],
-                user_metadata={},
-                outputs=(),
-                bindings=(),
-                assumed=frozenset(),
+    def add_node(self, definition: DefinitionSpec) -> None:
+        if definition.id not in self.nodes:
+            self.nodes[definition.id] = DefinitionNode(
+                id=definition.id,
+                kind=definition.kind,
+                outputs=self.value_leaves.get(definition.id, ()),
+                user_metadata=definition.user_metadata,
             )
-        return self.definitions[node_id]
 
-    def is_read(self, node_id: DefinitionId) -> bool:
-        """True if some definition reads data from `node_id`."""
-        return any(node_id in definition.sources() for definition in self.definitions.values())
-
-    def add_node(self, node_id: DefinitionId) -> None:
-        if node_id in self.nodes:
-            return
-        definition = self.definition(node_id)
-        self.nodes[node_id] = DefinitionNode(
-            id=node_id,
-            kind=definition.kind,
-            outputs=definition.outputs,
-            user_metadata=definition.user_metadata,
+    def bindings(self, definition: DefinitionSpec) -> tuple[InputBinding, ...]:
+        """Parameter bindings of a definition: each declared reference with the value leaves below it."""
+        return tuple(
+            InputBinding(
+                param=param,
+                ref=ref,
+                leaves=frozenset(
+                    leaf for leaf in self.value_leaves.get(DefinitionId.from_path(ref), ()) if _is_under(leaf, ref)
+                ),
+            )
+            for param, ref in definition.param_mapping.items()
         )
 
-    def expand(self, node_id: DefinitionId) -> Iterable[DefinitionId]:
-        """Record edges into `node_id` and yield the definitions to visit next."""
-        definition = self.definition(node_id)
+    def unbound_sources(self, definition: DefinitionSpec, bound: Iterable[DefinitionId]) -> list[DefinitionId]:
+        """Definitions among the node dependencies of `definition` that no parameter refers to.
+
+        `build_graph_spec` derives the dependencies from the parameter references, so this is
+        empty for every spec it builds. A hand-built `GraphSpec` may list more.
+        """
+        dependencies = {
+            DefinitionId.from_path(dependency)
+            for output in definition.outputs
+            for dependency in self.spec.nodes[output].dependencies
+        }
+        return sorted(dependencies - set(bound) - {definition.id}, key=str)
+
+    def expand(self, definition: DefinitionSpec) -> Iterable[DefinitionSpec]:
+        """Record edges into `definition` and yield the definitions to visit next."""
         by_source: dict[DefinitionId, list[InputBinding]] = {}
-        for binding in definition.bindings:
+        for binding in self.bindings(definition):
             by_source.setdefault(DefinitionId.from_path(binding.ref), []).append(binding)
-        for source_id in sorted(definition.unbound_sources, key=str):
+        for source_id in self.unbound_sources(definition, by_source):
             by_source[source_id] = []
         for source_id, bindings in by_source.items():
-            if source_id != node_id:
-                self.data_edges.append(DataEdge(source=source_id, target=node_id, bindings=tuple(bindings)))
-                yield source_id
-        for assumed_id in definition.assumed:
-            if assumed_id not in self.definitions:
-                msg = f"Assumed verification not found: {assumed_id} (assumed by {node_id})"
+            if source_id != definition.id:
+                source = self.definition(source_id, referred_by=definition.id)
+                self.data_edges.append(DataEdge(source=source_id, target=definition.id, bindings=tuple(bindings)))
+                yield source
+        for assumed_id in sorted(definition.assumed, key=str):
+            if assumed_id not in self.spec.definitions:
+                msg = f"Assumed verification not found: {assumed_id} (assumed by {definition.id})"
                 raise DefinitionNotFoundError(msg)
-            self.assume_edges.append(AssumeEdge(source=assumed_id, target=node_id))
+            assumed = self.spec.definitions[assumed_id]
+            self.assume_edges.append(AssumeEdge(source=assumed_id, target=definition.id))
             if self.follow_assumes:
-                yield assumed_id
+                yield assumed
             else:
-                self.add_node(assumed_id)
+                self.add_node(assumed)
 
     def run(self, target_id: DefinitionId) -> UpstreamSubgraph:
-        # A definition without leaves has no node in a bare GraphSpec. It still exists if it is
-        # a root model (every scope has one) or if another definition reads it.
-        is_root_model = target_id.root == "$" and target_id.scope in self.scope_names
-        if target_id not in self.definitions and not is_root_model and not self.is_read(target_id):
+        if target_id not in self.spec.definitions:
             msg = f"Definition not found: {target_id}"
             raise DefinitionNotFoundError(msg)
-        self.add_node(target_id)
-        queue: deque[DefinitionId] = deque([target_id])
+        target = self.spec.definitions[target_id]
+        self.add_node(target)
+        queue: deque[DefinitionSpec] = deque([target])
         expanded: set[DefinitionId] = set()
         while queue:
-            node_id = queue.popleft()
-            if node_id in expanded:
+            definition = queue.popleft()
+            if definition.id in expanded:
                 continue
-            expanded.add(node_id)
-            for next_id in self.expand(node_id):
-                self.add_node(next_id)
-                queue.append(next_id)
+            expanded.add(definition.id)
+            for source in self.expand(definition):
+                self.add_node(source)
+                queue.append(source)
         return UpstreamSubgraph(
             target=target_id,
             nodes=dict(sorted(self.nodes.items(), key=lambda kv: str(kv[0]))),
@@ -459,6 +326,7 @@ def upstream_subgraph(
 
     Args:
         source: A `Project` (its `GraphSpec` is built) or an already built `GraphSpec`.
+            Both give the same result: the reduction reads the `GraphSpec` only.
         target: The definition to start from, as a `ProjectPath`, a `'Scope::path'` string
             (e.g. `"Power::?verify_margin"`), or a `DefinitionId`. Any leaf of the definition
             may be given; the whole definition is used.
@@ -469,15 +337,13 @@ def upstream_subgraph(
             where a data path reaches it as well.
 
     A definition whose type has no leaves (e.g. an empty root model that another scope reads
-    as a whole) is included as a node with empty `outputs`. Its user metadata and its own
-    inputs are only known when a `Project` is given: the IR has no node to carry them. With a
-    bare `GraphSpec` it can be the target only if it is a root model or another definition reads it.
+    as a whole) is included as a node with empty `outputs`, with its user metadata and its
+    own inputs like any other definition.
 
     Raises:
-        DefinitionNotFoundError: If `target` does not name a definition in the graph
-            (a subclass of `KeyError`).
+        DefinitionNotFoundError: If `target`, or a definition that the upstream refers to,
+            is not in `GraphSpec.definitions` (a subclass of `KeyError`).
 
     """
-    if isinstance(source, Project):
-        return _Reducer(build_graph_spec(source), source, follow_assumes=follow_assumes).run(_resolve_target(target))
-    return _Reducer(source, None, follow_assumes=follow_assumes).run(_resolve_target(target))
+    spec = build_graph_spec(source) if isinstance(source, Project) else source
+    return _Reducer(spec, follow_assumes=follow_assumes).run(_resolve_target(target))

@@ -405,30 +405,28 @@ def test_leafless_calculation_keeps_its_upstream_and_assumptions() -> None:
     assert set(by_target.nodes) == {_did("B::$"), _did("B::@nothing"), _did("B::?pre")}
 
 
-def test_leafless_definitions_from_bare_graph_spec() -> None:
-    # The IR has no node for a definition without leaves: it is still shown, with the kind
-    # taken from the path symbol, but its metadata and its own inputs are unknown.
+@pytest.mark.parametrize("target", ["A::$", "B::@nothing", "B::?ok"])
+def test_project_and_graph_spec_give_the_same_subgraph_for_leafless_definitions(target: str) -> None:
+    # The reduction reads the GraphSpec only, so a prebuilt spec knows as much as the project.
     project = _build_project_with_leafless_definitions()
-    sub = vq.upstream_subgraph(build_graph_spec(project), "B::?ok")
 
-    assert set(sub.nodes) == {_did("A::$"), _did("B::@nothing"), _did("B::?ok")}
-    assert sub.nodes[_did("A::$")].kind == NodeKind.MODEL
-    assert sub.nodes[_did("A::$")].user_metadata == {}
-    assert sub.nodes[_did("B::@nothing")].kind == NodeKind.CALCULATION
+    assert vq.upstream_subgraph(build_graph_spec(project), target) == vq.upstream_subgraph(project, target)
 
 
-def test_leafless_definition_read_by_another_can_be_the_target_of_a_bare_graph_spec() -> None:
-    # `B::?ok` reads `B::@nothing`, so the spec knows that it exists although it has no node.
+def test_leafless_definitions_from_a_graph_spec_keep_metadata_and_inputs() -> None:
+    sub = vq.upstream_subgraph(build_graph_spec(_build_project_with_leafless_definitions()), "B::?ok")
+
+    assert set(sub.nodes) == {_did(s) for s in ("A::$", "B::$", "B::@nothing", "B::?pre", "B::?ok")}
+    assert sub.nodes[_did("A::$")].user_metadata == {"owner": "a"}
+    assert sub.nodes[_did("B::@nothing")].user_metadata == {"t": 2.0}
+    assert sub.predecessors(_did("B::@nothing")) == {_did("B::$")}
+
+
+def test_definition_that_does_not_exist_is_not_found_in_a_graph_spec() -> None:
     spec = build_graph_spec(_build_project_with_leafless_definitions())
-    sub = vq.upstream_subgraph(spec, "B::@nothing")
 
-    assert set(sub.nodes) == {_did("B::@nothing")}
-    assert sub.nodes[_did("B::@nothing")].kind == NodeKind.CALCULATION
-    assert sub.nodes[_did("B::@nothing")].outputs == ()
-    assert sub.data_edges == ()
-
-    with pytest.raises(vq.DefinitionNotFoundError, match="B::@never_read"):
-        vq.upstream_subgraph(spec, "B::@never_read")
+    with pytest.raises(vq.DefinitionNotFoundError, match="B::@never_defined"):
+        vq.upstream_subgraph(spec, "B::@never_defined")
 
 
 def test_unknown_root_model_scope_raises() -> None:
@@ -524,23 +522,45 @@ def test_annotated_table_is_recognised_as_a_whole_table() -> None:
     assert sub.nodes[_did("S::$")].outputs == (_pp("S::$.load[nominal]"), _pp("S::$.load[safe]"))
 
 
-def test_ir_dependency_without_a_parameter_binding_is_kept_as_an_edge() -> None:
-    # `build_graph_spec` never produces this, but a hand-built GraphSpec may list a dependency
-    # that no parameter reads. Evaluation orders by it, so the subgraph must show it.
+def _hand_built_spec(*, with_model_definition: bool = True) -> vq.GraphSpec:
+    """`S::?ok` lists `S::$.x` as a node dependency although none of its parameters reads it."""
     model = vq.NodeSpec(id=_pp("S::$.x"), kind=NodeKind.MODEL, dependencies=frozenset(), output_type=float)
     verification = vq.NodeSpec(
         id=_pp("S::?ok"),
         kind=NodeKind.VERIFICATION,
         dependencies=frozenset({model.id}),
         output_type=bool,
-        compute_fn=lambda: True,
-        param_mapping={},
     )
-    spec = vq.GraphSpec(nodes={model.id: model, verification.id: verification}, scope_names=("S",))
+    definitions = [
+        vq.DefinitionSpec(id=_did("S::$"), kind=NodeKind.MODEL, output_type=Design, outputs=(model.id,)),
+        vq.DefinitionSpec(
+            id=_did("S::?ok"),
+            kind=NodeKind.VERIFICATION,
+            output_type=bool,
+            outputs=(verification.id,),
+            compute_fn=lambda: True,
+        ),
+    ]
+    return vq.GraphSpec(
+        nodes={model.id: model, verification.id: verification},
+        definitions={d.id: d for d in definitions if with_model_definition or d.kind != NodeKind.MODEL},
+        scope_names=("S",),
+    )
 
-    sub = vq.upstream_subgraph(spec, "S::?ok")
+
+def test_ir_dependency_without_a_parameter_binding_is_kept_as_an_edge() -> None:
+    # `build_graph_spec` never produces this, but a hand-built GraphSpec may list a dependency
+    # that no parameter reads. Evaluation orders by it, so the subgraph must show it.
+    sub = vq.upstream_subgraph(_hand_built_spec(), "S::?ok")
     assert set(sub.nodes) == {_did("S::$"), _did("S::?ok")}
     assert sub.predecessors(_did("S::?ok")) == {_did("S::$")}
     assert [(e.source, e.target, e.bindings) for e in sub.data_edges] == [(_did("S::$"), _did("S::?ok"), ())]
     assert sub.inputs_of(_did("S::?ok")) == ()
     assert sub.topological_order() == [_did("S::$"), _did("S::?ok")]
+
+
+def test_reference_to_a_definition_missing_from_a_hand_built_spec_names_both_ends() -> None:
+    spec = _hand_built_spec(with_model_definition=False)
+
+    with pytest.raises(vq.DefinitionNotFoundError, match=r"S::\$ \(referred to by S::\?ok\)"):
+        vq.upstream_subgraph(spec, "S::?ok")
