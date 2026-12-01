@@ -13,7 +13,7 @@ The complete example lives in [`examples/compute_time.py`](https://github.com/ut
 
 | Where | How | What it describes | Visible as |
 |---|---|---|---|
-| Root model, calculation, verification | `metadata={...}` on the decorator | The *definition*: compute time, owning team, tool used, ... | `NodeSpec.user_metadata`, `DefinitionNode.user_metadata` |
+| Root model, calculation, verification | `metadata={...}` on the decorator | The *definition*: compute time, owning team, tool used, ... | `DefinitionSpec.user_metadata`, `DefinitionNode.user_metadata` |
 | Root-model field | `Annotated[T, vq.Meta(...)]` | The *field definition*: unit, governing document, ... | `NodeSpec.field_metadata` on MODEL leaves |
 | Input value | `provenance` table in the input TOML | The *concrete value*: source, rationale, decision | `vq.load_provenance_from_toml()`, `veriq upstream -i` |
 
@@ -30,7 +30,7 @@ def battery_sizing(...) -> BatteryBudget: ...
 def margin_positive(...) -> bool: ...
 ```
 
-`metadata` is a free-form `dict[str, Any]`. A shallow copy is taken at registration. It is kept apart from veriq's internal node metadata (`xfail`, output types, assumptions), so a key such as `"xfail"` in your dict never changes evaluation.
+`metadata` is a free-form `dict[str, Any]`. A shallow copy is taken at registration. It is kept apart from the fields veriq itself keeps on a definition (`xfail`, the output type, assumptions), so a key such as `"xfail"` in your dict never changes evaluation.
 
 One definition may expand to several graph nodes: a calculation returning a model with three fields is three leaf nodes, and a root model is one node per field. All of them share the definition's metadata dict. Aggregating over leaf nodes would therefore count a definition once per leaf; the APIs below work at **definition granularity** instead.
 
