@@ -405,6 +405,14 @@ def test_leafless_calculation_keeps_its_upstream_and_assumptions() -> None:
     assert set(by_target.nodes) == {_did("B::$"), _did("B::@nothing"), _did("B::?pre")}
 
 
+def test_propagate_passes_through_a_leafless_calculation() -> None:
+    project = _build_project_with_leafless_definitions()
+    sub = vq.upstream_subgraph(project, "B::?ok")
+
+    # B::?ok (t=3) reads B::@nothing (t=2); the assumed B::?pre is a premise and does not feed in
+    assert sub.propagate("t", combine=max) == 5.0
+
+
 @pytest.mark.parametrize("target", ["A::$", "B::@nothing", "B::?ok"])
 def test_project_and_graph_spec_give_the_same_subgraph_for_leafless_definitions(target: str) -> None:
     # The reduction reads the GraphSpec only, so a prebuilt spec knows as much as the project.
