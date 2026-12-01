@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from veriq._graph import DependencyGraph
-from veriq._ir import NodeKind
+from veriq._ir import DefinitionId, NodeKind
 from veriq._path import (
     CalcPath,
     ModelPath,
@@ -195,35 +195,20 @@ def _check_validity(  # noqa: C901, PLR0912
     """
     validity: dict[ProjectPath, bool] = dict.fromkeys(values, True)
 
-    # First pass: Check direct assumptions
-    # Group nodes by function key to handle multiple leaf paths from same function
-    func_assumptions: dict[str, list[ProjectPath]] = {}
-    func_nodes: dict[str, list[ProjectPath]] = {}
-
-    for path, spec in graph_spec.nodes.items():
-        if spec.kind in (NodeKind.CALCULATION, NodeKind.VERIFICATION):
-            func_key = _get_function_key(path)
-            func_nodes.setdefault(func_key, []).append(path)
-            assumed_paths = spec.engine_metadata.get("assumed_verification_paths", [])
-            if assumed_paths and func_key not in func_assumptions:
-                func_assumptions[func_key] = assumed_paths
-
-    # Mark nodes invalid if their assumed verifications failed
-    for func_key, assumed_paths in func_assumptions.items():
+    # First pass: Check direct assumptions, once per definition (all its output leaves share them)
+    for definition in graph_spec.definitions.values():
         assumption_holds = True
-        for assumed_path in assumed_paths:
+        for assumed in definition.assumed:
             # Check ALL leaf paths of the verification (for Table[K, bool])
-            # The assumed_path is the root verification path, we need to find all leaves
-            verif_results = [
-                values.get(p) for p in values if p.scope == assumed_path.scope and p.path.root == assumed_path.path.root
-            ]
+            verif_results = [values.get(p) for p in values if DefinitionId.from_path(p) == assumed]
             # Assumption holds only if ALL verification results are True
             if not all(v is True for v in verif_results if v is not None):
                 assumption_holds = False
                 break
 
+        # Mark the outputs invalid if an assumed verification failed
         if not assumption_holds:
-            for output_path in func_nodes.get(func_key, []):
+            for output_path in definition.outputs:
                 validity[output_path] = False
 
     # Second pass: Propagate invalidity through dependencies (in topological order)
@@ -364,8 +349,9 @@ def evaluate_graph(  # noqa: C901
             errors.append((node_path, f"Missing initial value for model node {node_path}"))
             continue
 
-        # For CALCULATION and VERIFICATION nodes
-        if spec.compute_fn is None:
+        # For CALCULATION and VERIFICATION nodes: the function belongs to the definition
+        definition = graph_spec.definitions.get(spec.definition_id)
+        if definition is None or definition.compute_fn is None:
             errors.append((node_path, f"No compute function for node {node_path}"))
             continue
 
@@ -380,7 +366,7 @@ def evaluate_graph(  # noqa: C901
         # Hydrate inputs from leaf values
         try:
             input_values = hydrate_inputs(
-                spec.param_mapping,
+                definition.param_mapping,
                 values,
                 graph_spec,
             )
@@ -390,7 +376,7 @@ def evaluate_graph(  # noqa: C901
 
         # Call the function
         try:
-            result = spec.compute_fn(**input_values)
+            result = definition.compute_fn(**input_values)
         except Exception as e:  # noqa: BLE001 - Collect user-function failures without catching interrupts.
             errors.append((node_path, f"Evaluation error: {e}"))
             continue
@@ -398,9 +384,8 @@ def evaluate_graph(  # noqa: C901
         logger.debug("Result for %s: %r", node_path, result)
 
         # Decompose result into leaf values
-        # Use root_output_type from engine metadata to get the full output structure
-        root_output_type = spec.engine_metadata.get("root_output_type", spec.output_type)
-        for leaf_parts in iter_leaf_path_parts(root_output_type):
+        # The definition's output type gives the full output structure
+        for leaf_parts in iter_leaf_path_parts(definition.output_type):
             leaf_ppath = _make_output_leaf_path(node_path, leaf_parts)
             leaf_value = get_value_by_parts(result, leaf_parts)
             values[leaf_ppath] = leaf_value

@@ -544,9 +544,9 @@ class Scope:
     def root_model_metadata(self) -> dict[str, Any]:
         """Get the user-defined metadata attached to the root model via `root_model(metadata=...)`.
 
-        The dict is the stored one, not a copy: every MODEL leaf node of the root model refers
-        to it as `NodeSpec.user_metadata`, so a change made through this property or through
-        one node is seen by the scope and by all of those nodes.
+        The dict is the stored one, not a copy: the graph refers to it as the
+        `DefinitionSpec.user_metadata` of the root model, so a change made through this
+        property or through the definition is seen by both.
         """
         return self._root_model_metadata
 
