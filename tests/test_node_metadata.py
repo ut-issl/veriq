@@ -1,4 +1,4 @@
-"""Tests for user-defined metadata on graph nodes."""
+"""Tests for user-defined metadata on definitions."""
 
 from typing import Annotated
 
@@ -6,8 +6,8 @@ from pydantic import BaseModel
 
 import veriq as vq
 from veriq._eval import evaluate_project
-from veriq._ir import NodeKind, build_graph_spec
-from veriq._path import CalcPath, ProjectPath, VerificationPath
+from veriq._ir import DefinitionId, NodeKind, build_graph_spec
+from veriq._path import ProjectPath, VerificationPath
 
 
 class Inner(BaseModel):
@@ -51,11 +51,11 @@ def test_defaults_to_empty_dict() -> None:
     assert scope.verifications["verif"].metadata == {}
 
     spec = build_graph_spec(project)
-    assert all(node.user_metadata == {} for node in spec.nodes.values())
+    assert all(definition.user_metadata == {} for definition in spec.definitions.values())
 
 
-def test_root_model_metadata_on_all_model_leaves() -> None:
-    """A root model expands to one node per field; all of them refer to the scope's one dict."""
+def test_root_model_metadata_is_stored_once_for_all_model_leaves() -> None:
+    """A root model expands to one node per field; all of them belong to the definition holding the scope's dict."""
     project = _make_project(model_metadata={"owner": "power-team"})
     scope = project.scopes["S"]
     assert scope.root_model_metadata == {"owner": "power-team"}
@@ -65,21 +65,21 @@ def test_root_model_metadata_on_all_model_leaves() -> None:
     spec = build_graph_spec(project)
     model_nodes = spec.get_nodes_by_kind(NodeKind.MODEL)
     assert len(model_nodes) == 2
-    assert all(node.user_metadata == {"owner": "power-team"} for node in model_nodes)
-    # Leaves expanded from one definition share the same dict.
-    assert model_nodes[0].user_metadata is model_nodes[1].user_metadata
+    assert {node.definition_id for node in model_nodes} == {DefinitionId(scope="S", root="$")}
+    # The definition holds the scope's dict itself, not a copy.
+    assert spec.get_definition(model_nodes[0].id).user_metadata is scope.root_model_metadata
 
 
-def test_calculation_metadata_shared_across_output_leaves() -> None:
-    """A calculation returning a model expands to one node per field; all refer to its one dict."""
+def test_calculation_metadata_is_stored_once_for_all_output_leaves() -> None:
+    """A calculation returning a model expands to one node per field; its dict is on their one definition."""
     project = _make_project(calc_metadata={"compute_time_s": 120.0})
     assert project.scopes["S"].calculations["calc"].metadata == {"compute_time_s": 120.0}
 
     spec = build_graph_spec(project)
     calc_nodes = spec.get_nodes_by_kind(NodeKind.CALCULATION)
     assert len(calc_nodes) == 2  # @calc.a and @calc.b
-    assert all(node.user_metadata == {"compute_time_s": 120.0} for node in calc_nodes)
-    assert calc_nodes[0].user_metadata is calc_nodes[1].user_metadata
+    assert {node.definition_id for node in calc_nodes} == {DefinitionId(scope="S", root="@calc")}
+    assert spec.get_definition(calc_nodes[0].id).user_metadata is project.scopes["S"].calculations["calc"].metadata
 
 
 def test_verification_metadata() -> None:
@@ -87,8 +87,7 @@ def test_verification_metadata() -> None:
     assert project.scopes["S"].verifications["verif"].metadata == {"compute_time_s": 5.0}
 
     spec = build_graph_spec(project)
-    verif_node = spec.get_node(ProjectPath(scope="S", path=VerificationPath(root="?verif", parts=())))
-    assert verif_node.user_metadata == {"compute_time_s": 5.0}
+    assert spec.definitions[DefinitionId(scope="S", root="?verif")].user_metadata == {"compute_time_s": 5.0}
 
 
 def test_metadata_is_shallow_copied_at_registration() -> None:
@@ -107,21 +106,21 @@ def test_metadata_is_shallow_copied_at_registration() -> None:
     assert scope.verifications["verif"].metadata == {"k": 3}
 
 
-def test_user_metadata_does_not_collide_with_internal_metadata() -> None:
+def test_user_metadata_does_not_collide_with_definition_fields() -> None:
     project = _make_project(
         calc_metadata={"root_output_type": "user-value", "assumed_verification_paths": ["user"]},
         verif_metadata={"xfail": True},
     )
     spec = build_graph_spec(project)
 
-    calc_node = spec.get_node(ProjectPath(scope="S", path=CalcPath.parse("@calc.a")))
-    assert calc_node.engine_metadata["root_output_type"] is Inner
-    assert "assumed_verification_paths" not in calc_node.engine_metadata
-    assert calc_node.user_metadata["root_output_type"] == "user-value"
+    calc_definition = spec.definitions[DefinitionId(scope="S", root="@calc")]
+    assert calc_definition.output_type is Inner
+    assert calc_definition.assumed == frozenset()
+    assert calc_definition.user_metadata["root_output_type"] == "user-value"
 
-    verif_node = spec.get_node(ProjectPath(scope="S", path=VerificationPath(root="?verif", parts=())))
-    assert verif_node.engine_metadata["xfail"] is False
-    assert verif_node.user_metadata == {"xfail": True}
+    verif_definition = spec.definitions[DefinitionId(scope="S", root="?verif")]
+    assert verif_definition.xfail is False
+    assert verif_definition.user_metadata == {"xfail": True}
     assert project.scopes["S"].verifications["verif"].xfail is False
 
 
