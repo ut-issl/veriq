@@ -114,9 +114,9 @@ def test_node_spec_field_metadata_separate_from_user_metadata() -> None:
     assert cap.kind == NodeKind.MODEL
     assert cap.field_metadata == {"owner": "power-team", "unit": "Wh"}
     assert plain.field_metadata == {}
-    # user_metadata is the root model's shared dict, untouched by vq.Meta
-    assert cap.user_metadata == {"team": "eps"}
-    assert cap.user_metadata is plain.user_metadata
+    # user_metadata is the root model's dict on the definition, untouched by vq.Meta
+    assert cap.definition_id == plain.definition_id
+    assert spec.get_definition(cap.id).user_metadata == {"team": "eps"}
 
 
 def test_non_model_nodes_have_empty_field_metadata() -> None:

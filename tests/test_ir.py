@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 import veriq as vq
-from veriq._ir import GraphSpec, NodeKind, NodeSpec, build_graph_spec
+from veriq._ir import DefinitionId, DefinitionSpec, GraphSpec, NodeKind, NodeSpec, build_graph_spec
 from veriq._path import AttributePart, CalcPath, ModelPath, ProjectPath
 
 # =============================================================================
@@ -163,7 +163,14 @@ def test_build_graph_spec_simple_model_only() -> None:
     # Check that model nodes have no dependencies
     for node in spec.get_nodes_by_kind(NodeKind.MODEL):
         assert node.dependencies == frozenset()
-        assert node.compute_fn is None
+
+    # The root model is one definition without a function
+    definition = spec.definitions[DefinitionId(scope="TestScope", root="$")]
+    assert definition.kind == NodeKind.MODEL
+    assert definition.output_type is TestModel
+    assert definition.outputs == tuple(spec.nodes)
+    assert definition.compute_fn is None
+    assert definition.param_mapping == {}
 
 
 def test_build_graph_spec_model_with_calculation() -> None:
@@ -192,10 +199,17 @@ def test_build_graph_spec_model_with_calculation() -> None:
     # Calculation should depend on model
     calc_node = calc_nodes[0]
     assert len(calc_node.dependencies) == 1
-    assert calc_node.compute_fn is not None
 
-    # Check param_mapping
-    assert "x" in calc_node.param_mapping
+    # The function and its parameter mapping belong to the definition
+    definition = spec.definitions[calc_node.definition_id]
+    assert definition is spec.get_definition(calc_node.id)
+    assert definition.id == DefinitionId(scope="TestScope", root="@double_x")
+    assert definition.kind == NodeKind.CALCULATION
+    assert definition.output_type is float
+    assert definition.outputs == (calc_node.id,)
+    assert definition.compute_fn is not None
+    assert definition.param_mapping == {"x": model_nodes[0].id}
+    assert definition.xfail is False
 
 
 def test_build_graph_spec_model_with_verification() -> None:
@@ -220,11 +234,11 @@ def test_build_graph_spec_model_with_verification() -> None:
     verif_node = verif_nodes[0]
     assert len(verif_node.dependencies) == 1
     assert verif_node.output_type is bool
-    assert verif_node.engine_metadata.get("xfail") is False
+    assert spec.definitions[verif_node.definition_id].xfail is False
 
 
 def test_build_graph_spec_verification_xfail_metadata() -> None:
-    """Test that xfail flag is captured in metadata."""
+    """Test that xfail flag is captured on the definition."""
     project = vq.Project(name="TestProject")
     scope = vq.Scope(name="TestScope")
     project.add_scope(scope)
@@ -240,7 +254,7 @@ def test_build_graph_spec_verification_xfail_metadata() -> None:
     spec = build_graph_spec(project)
 
     verif_nodes = spec.get_nodes_by_kind(NodeKind.VERIFICATION)
-    assert verif_nodes[0].engine_metadata["xfail"] is True
+    assert spec.definitions[verif_nodes[0].definition_id].xfail is True
 
 
 def test_build_graph_spec_chained_calculations() -> None:
@@ -353,3 +367,127 @@ def test_build_graph_spec_multi_scope_project() -> None:
 
     assert len(scope1_nodes) == 1
     assert len(scope2_nodes) == 1
+
+
+# =============================================================================
+# Tests for DefinitionSpec
+# =============================================================================
+
+
+def test_definition_id_of_a_node_and_its_spelling() -> None:
+    path = ProjectPath(scope="Test", path=CalcPath(root="@calc", parts=(AttributePart("a"),)))
+    node = NodeSpec(id=path, kind=NodeKind.CALCULATION, dependencies=frozenset(), output_type=float)
+
+    assert node.definition_id == DefinitionId(scope="Test", root="@calc")
+    assert DefinitionId.from_path(path) == node.definition_id
+    assert str(node.definition_id) == "Test::@calc"
+
+
+def test_definition_spec_is_hashable_and_frozen() -> None:
+    definition = DefinitionSpec(id=DefinitionId(scope="Test", root="$"), kind=NodeKind.MODEL, output_type=float)
+
+    assert hash(definition) == hash(definition.id)
+    with pytest.raises(AttributeError):
+        definition.kind = NodeKind.CALCULATION  # type: ignore[misc]  # ty: ignore[invalid-assignment]
+
+
+def test_graph_spec_get_definition_not_found() -> None:
+    path = ProjectPath(scope="Test", path=ModelPath(root="$", parts=(AttributePart("x"),)))
+    with pytest.raises(KeyError):
+        GraphSpec().get_definition(path)
+
+
+def test_build_graph_spec_has_one_definition_per_root_model_calculation_and_verification() -> None:
+    project = vq.Project(name="TestProject")
+    scope = vq.Scope(name="S")
+    project.add_scope(scope)
+
+    class Pair(BaseModel):
+        a: float
+        b: float
+
+    @scope.root_model()
+    class Model(BaseModel):
+        x: float
+
+    @scope.calculation()
+    def pair(x: Annotated[float, vq.Ref("$.x")]) -> Pair:
+        return Pair(a=x, b=x)
+
+    @scope.verification()
+    def positive(a: Annotated[float, vq.Ref("@pair.a")]) -> bool:
+        return a > 0
+
+    spec = build_graph_spec(project)
+
+    assert [str(definition_id) for definition_id in spec.definitions] == ["S::$", "S::@pair", "S::?positive"]
+    # Every node belongs to exactly one definition, which lists it among its outputs
+    assert sorted(str(path) for d in spec.definitions.values() for path in d.outputs) == sorted(map(str, spec.nodes))
+    assert all(node.id in spec.definitions[node.definition_id].outputs for node in spec.nodes.values())
+    pair_definition = spec.definitions[DefinitionId(scope="S", root="@pair")]
+    assert pair_definition.output_type is Pair
+    assert [str(path) for path in pair_definition.outputs] == ["S::@pair.a", "S::@pair.b"]
+
+
+def test_build_graph_spec_resolves_assumed_verifications_to_definitions() -> None:
+    project = vq.Project(name="TestProject")
+    thermal = vq.Scope(name="Thermal")
+    power = vq.Scope(name="Power")
+    project.add_scope(thermal)
+    project.add_scope(power)
+
+    @thermal.root_model()
+    class ThermalModel(BaseModel):
+        t: float
+
+    @power.root_model()
+    class PowerModel(BaseModel):
+        x: float
+
+    @thermal.verification()
+    def temp_ok(t: Annotated[float, vq.Ref("$.t")]) -> bool:
+        return t < 100
+
+    @power.verification()
+    def positive(x: Annotated[float, vq.Ref("$.x")]) -> bool:
+        return x > 0
+
+    @power.calculation(imports=["Thermal"])
+    @vq.assume(vq.Ref("?positive"))
+    @vq.assume(vq.Ref("?temp_ok", scope="Thermal"))
+    def doubled(x: Annotated[float, vq.Ref("$.x")]) -> float:
+        return x * 2
+
+    spec = build_graph_spec(project)
+
+    assert spec.definitions[DefinitionId(scope="Power", root="@doubled")].assumed == {
+        DefinitionId(scope="Power", root="?positive"),
+        DefinitionId(scope="Thermal", root="?temp_ok"),
+    }
+    assert spec.definitions[DefinitionId(scope="Power", root="?positive")].assumed == frozenset()
+
+
+def test_build_graph_spec_keeps_a_definition_without_leaves() -> None:
+    """An empty root model, and a calculation returning an empty model, expand to no node."""
+    project = vq.Project(name="TestProject")
+    scope = vq.Scope(name="S")
+    project.add_scope(scope)
+
+    @scope.root_model(metadata={"owner": "eps"})
+    class Empty(BaseModel):
+        pass
+
+    @scope.calculation(metadata={"compute_time_s": 3.0})
+    def nothing(model: Annotated[Empty, vq.Ref("$")]) -> Empty:
+        return model
+
+    spec = build_graph_spec(project)
+
+    assert spec.nodes == {}
+    model_definition = spec.definitions[DefinitionId(scope="S", root="$")]
+    assert model_definition.outputs == ()
+    assert model_definition.user_metadata == {"owner": "eps"}
+    calc_definition = spec.definitions[DefinitionId(scope="S", root="@nothing")]
+    assert calc_definition.outputs == ()
+    assert calc_definition.user_metadata == {"compute_time_s": 3.0}
+    assert [str(path) for path in calc_definition.param_mapping.values()] == ["S::$"]

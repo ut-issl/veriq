@@ -3,6 +3,8 @@
 __all__ = [
     "ChecksumValidationEntry",
     "ChecksumValidationResult",
+    "DefinitionId",
+    "DefinitionSpec",
     "DependencyGraph",
     "EvaluationResult",
     "ExternalData",
@@ -55,7 +57,7 @@ from ._external_data import (
 )
 from ._graph import DependencyGraph
 from ._io import export_to_toml, input_base_dir, load_model_data_from_toml, load_provenance_from_toml
-from ._ir import GraphSpec, NodeKind, NodeSpec, build_graph_spec
+from ._ir import DefinitionId, DefinitionSpec, GraphSpec, NodeKind, NodeSpec, build_graph_spec
 from ._models import Project, Ref, Requirement, Scope, is_valid_verification_return_type
 from ._provenance import Meta, ProvenanceError, toml_to_provenance
 from ._range_enum import with_range

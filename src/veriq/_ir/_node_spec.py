@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from typing import TYPE_CHECKING, Any
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from ._definition_spec import DefinitionId
 
+if TYPE_CHECKING:
     from typing_extensions import TypeForm
 
     from veriq._path import ProjectPath
@@ -22,31 +22,25 @@ class NodeKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class NodeSpec:
-    """Specification of a computation node.
+    """Specification of a computation node: one output leaf of a definition.
 
-    This is a pure, immutable data structure describing what a node does,
-    without any behavior or side effects. It serves as the intermediate
-    representation between user-facing API and the evaluation engine.
+    This is a pure, immutable data structure, the intermediate representation between
+    the user-facing API and the evaluation engine. It holds leaf-level data only. What
+    belongs to the definition as a whole (function, parameter mapping, user metadata,
+    assumptions) is stored once in the `DefinitionSpec` that `definition_id` names:
+    `graph_spec.definitions[node.definition_id]`.
 
     Attributes:
         id: Unique identifier (ProjectPath) for this node.
         kind: Whether this is a MODEL, CALCULATION, or VERIFICATION node.
         dependencies: Set of node IDs this node depends on (leaf-level paths).
-        output_type: The Python type of this node's output.
-        compute_fn: Function to compute the value. None for MODEL nodes.
-        param_mapping: Maps function parameter names to dependency ProjectPaths.
-            This is the high-level mapping before leaf expansion.
-        engine_metadata: Internal engine metadata (e.g., xfail flag, assumed verifications).
-        user_metadata: User-defined metadata given via the `metadata=` argument of
-            `root_model` / `calculation` / `verification` decorators. Kept separate
-            from `engine_metadata` so that user keys never collide with engine keys.
-            All leaf nodes expanded from one definition share the same dict.
+        output_type: The Python type of this node's output (the leaf type).
         field_metadata: Metadata declared on the root-model field definition via
             `Annotated[T, vq.Meta(...)]`, merged along the path from the root model to
             this leaf (nearest wins). Only MODEL nodes carry it; empty otherwise.
 
     Example:
-        A calculation node that computes power from voltage and current:
+        One output leaf of a calculation that reads voltage and current:
 
         >>> NodeSpec(
         ...     id=ProjectPath("Power", CalcPath("@compute_power", ())),
@@ -56,11 +50,6 @@ class NodeSpec:
         ...         ProjectPath("Power", ModelPath("$", (AttributePart("current"),))),
         ...     }),
         ...     output_type=float,
-        ...     compute_fn=lambda voltage, current: voltage * current,
-        ...     param_mapping={
-        ...         "voltage": ProjectPath("Power", ModelPath("$", (AttributePart("voltage"),))),
-        ...         "current": ProjectPath("Power", ModelPath("$", (AttributePart("current"),))),
-        ...     },
         ... )
 
     """
@@ -69,11 +58,12 @@ class NodeSpec:
     kind: NodeKind
     dependencies: frozenset[ProjectPath]
     output_type: TypeForm[Any]
-    compute_fn: Callable[..., Any] | None = None
-    param_mapping: dict[str, ProjectPath] = field(default_factory=dict)
-    engine_metadata: dict[str, Any] = field(default_factory=dict)
-    user_metadata: dict[str, Any] = field(default_factory=dict)
     field_metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def definition_id(self) -> DefinitionId:
+        """The definition this node is an output leaf of."""
+        return DefinitionId.from_path(self.id)
 
     def is_input(self) -> bool:
         """Check if this is an input node (MODEL kind with no dependencies)."""
