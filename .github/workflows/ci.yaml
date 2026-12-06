@@ -73,7 +73,7 @@ jobs:
           persist-credentials: false
 
       - name: Run rumdl
-        uses: rvben/rumdl@v0.3.5
+        uses: rvben/rumdl@v0.3.9
         with:
           version: "0.2.55"
           report-type: annotations
@@ -121,7 +121,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: j178/prek-action@v3.1.1
+      - uses: j178/prek-action@v3.1.2
         with:
           # Follow the prek version bundled with the action (updated by Renovate).
           prek-version: latest-known
