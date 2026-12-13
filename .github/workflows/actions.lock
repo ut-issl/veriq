@@ -6,10 +6,10 @@ workflows:
     '.github/workflows/ci.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
-        - 'astral-sh/setup-uv@v10.4.0'
+        - 'astral-sh/setup-uv@v10.4.2'
         - 'codecov/codecov-action@v7.1.1'
         - 'j178/prek-action@v3.1.2'
-        - 'rvben/rumdl@v0.3.9'
+        - 'rvben/rumdl@v0.3.11'
     '.github/workflows/docs.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -57,9 +57,9 @@ dependencies:
         repo_id: 496012378
         uses:
             - 'actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
-    'astral-sh/setup-uv@v10.4.0':
-        ref: 'v10.4.0'
-        commit: 'sha1-1db35dd8eee11c5894872e0b383ae6c406cf738d'
+    'astral-sh/setup-uv@v10.4.2':
+        ref: 'v10.4.2'
+        commit: 'sha1-36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         owner_id: 115962839
         repo_id: 846733598
     'codecov/codecov-action@v7.1.1':
@@ -79,9 +79,9 @@ dependencies:
         commit: 'sha1-ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2'
         owner_id: 10510431
         repo_id: 1052387486
-    'rvben/rumdl@v0.3.9':
-        ref: 'v0.3.9'
-        commit: 'sha1-37b8ddd977f5915c83282dceb78e19ac2b2f4308'
+    'rvben/rumdl@v0.3.11':
+        ref: 'v0.3.11'
+        commit: 'sha1-34f714c2914c35f30808824570a2666a6a6a88f9'
         owner_id: 5196381
         repo_id: 940812004
     'zizmorcore/zizmor-action@v0.9.2':
