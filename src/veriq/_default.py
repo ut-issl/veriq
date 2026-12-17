@@ -115,7 +115,7 @@ def default[T](type_: TypeForm[T]) -> T:
 
     # Handle tuple types (both generic like tuple[int] and plain tuple class)
     if origin is tuple or type_ is tuple:
-        return _default_tuple(type_)  # ty: ignore[invalid-return-type]
+        return _default_tuple(type_)  # ty: ignore[invalid-explicit-return]
 
     # Handle Table types (generic like Table[Mode, int])
     if origin is not None:
@@ -128,7 +128,7 @@ def default[T](type_: TypeForm[T]) -> T:
     # Handle types with custom default method
     if hasattr(type_, "default"):
         try:
-            return type_.default()  # ty: ignore[call-non-callable] # It will be handled by the try-except
+            return type_.default()  # ty: ignore[not-callable] # It will be handled by the try-except
         except TypeError as e:
             msg = f"Failed to call default method of type {type_}. Make sure it is a class method with no arguments."
             raise TypeError(msg) from e
@@ -137,7 +137,7 @@ def default[T](type_: TypeForm[T]) -> T:
     if isinstance(type_, type):
         for super_cls, default_impl in DEFAULT_IMPL.items():
             if issubclass(type_, super_cls):
-                return default_impl(type_)  # ty: ignore[invalid-return-type] # We ensure key-value consistency in `DEFAULT_IMPL`
+                return default_impl(type_)  # ty: ignore[invalid-explicit-return] # We ensure key-value consistency in `DEFAULT_IMPL`
 
     msg = f"No default value defined for type {type_}"
     raise ValueError(msg)

@@ -384,9 +384,9 @@ class TestTomlToModelData:
         result = toml_to_model_data(project, toml_contents)
 
         assert "TestScope" in result
-        assert result["TestScope"].data[Color.RED] == 1.0  # ty: ignore[unresolved-attribute]
-        assert result["TestScope"].data[Color.GREEN] == 2.0  # ty: ignore[unresolved-attribute]
-        assert result["TestScope"].data[Color.BLUE] == 3.0  # ty: ignore[unresolved-attribute]
+        assert result["TestScope"].data[Color.RED] == 1.0  # ty: ignore[missing-attribute]
+        assert result["TestScope"].data[Color.GREEN] == 2.0  # ty: ignore[missing-attribute]
+        assert result["TestScope"].data[Color.BLUE] == 3.0  # ty: ignore[missing-attribute]
 
     def test_multiple_scopes(self):
         project = vq.Project("TestProject")
@@ -412,5 +412,5 @@ class TestTomlToModelData:
 
         assert "ScopeA" in result
         assert "ScopeB" in result
-        assert result["ScopeA"].a_value == 1.0  # ty: ignore[unresolved-attribute]
-        assert result["ScopeB"].b_value == "hello"  # ty: ignore[unresolved-attribute]
+        assert result["ScopeA"].a_value == 1.0  # ty: ignore[missing-attribute]
+        assert result["ScopeB"].b_value == "hello"  # ty: ignore[missing-attribute]

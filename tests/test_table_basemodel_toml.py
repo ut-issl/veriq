@@ -122,11 +122,11 @@ def test_table_with_basemodel_values_roundtrip(tmp_path: Path) -> None:
     loaded_data = vq.load_model_data_from_toml(project, output_path)
 
     # Verify the loaded data matches the original
-    assert loaded_data["Component"].design.name == "TestComponent"  # ty: ignore[unresolved-attribute]
-    assert loaded_data["Component"].design.configs[OperationMode.NOMINAL].power_consumption == 100.0  # ty: ignore[unresolved-attribute]
-    assert loaded_data["Component"].design.configs[OperationMode.NOMINAL].temperature_limit == 85.0  # ty: ignore[unresolved-attribute]
-    assert loaded_data["Component"].design.configs[OperationMode.SAFE].power_consumption == 20.0  # ty: ignore[unresolved-attribute]
-    assert loaded_data["Component"].design.configs[OperationMode.SAFE].temperature_limit == 70.0  # ty: ignore[unresolved-attribute]
+    assert loaded_data["Component"].design.name == "TestComponent"  # ty: ignore[missing-attribute]
+    assert loaded_data["Component"].design.configs[OperationMode.NOMINAL].power_consumption == 100.0  # ty: ignore[missing-attribute]
+    assert loaded_data["Component"].design.configs[OperationMode.NOMINAL].temperature_limit == 85.0  # ty: ignore[missing-attribute]
+    assert loaded_data["Component"].design.configs[OperationMode.SAFE].power_consumption == 20.0  # ty: ignore[missing-attribute]
+    assert loaded_data["Component"].design.configs[OperationMode.SAFE].temperature_limit == 70.0  # ty: ignore[missing-attribute]
 
 
 def test_table_with_basemodel_values_toml_structure(tmp_path: Path) -> None:
