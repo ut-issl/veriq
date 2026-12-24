@@ -12,13 +12,16 @@ from veriq._path import (
 )
 from veriq._provenance import collect_field_metadata
 
+from ._definition_spec import DefinitionId, DefinitionSpec
 from ._graph_spec import GraphSpec
 from ._node_spec import NodeKind, NodeSpec
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from typing_extensions import TypeForm
 
-    from veriq._models import Project
+    from veriq._models import Calculation, Project, Ref, Verification
 
 
 def _get_leaf_type(project: Project, ppath: ProjectPath) -> TypeForm[Any]:
@@ -73,7 +76,15 @@ def _collect_input_leaf_paths(
     return leaf_paths
 
 
-def build_graph_spec(project: Project) -> GraphSpec:  # noqa: C901, PLR0912
+def _assumed_definitions(scope_name: str, assumed_refs: Iterable[Ref]) -> frozenset[DefinitionId]:
+    """Resolve `@vq.assume` references to the verifications they name (default scope: the assuming one)."""
+    return frozenset(
+        DefinitionId(scope=ref.scope if ref.scope is not None else scope_name, root=parse_path(ref.path).root)
+        for ref in assumed_refs
+    )
+
+
+def build_graph_spec(project: Project) -> GraphSpec:
     """Build a GraphSpec from a user-facing Project.
 
     This is the bridge between the user-facing layer and the core layer.
@@ -81,16 +92,20 @@ def build_graph_spec(project: Project) -> GraphSpec:  # noqa: C901, PLR0912
     and creates a pure data representation suitable for evaluation.
 
     The function:
-    1. Creates MODEL nodes for all leaf paths in root models
-    2. Creates CALCULATION nodes for all calculation output leaves
-    3. Creates VERIFICATION nodes for all verification output leaves
-    4. Builds a type registry for all paths (including non-leaf paths for hydration)
+    1. Creates one DefinitionSpec per root model, calculation and verification
+    2. Creates MODEL nodes for all leaf paths in root models
+    3. Creates CALCULATION nodes for all calculation output leaves
+    4. Creates VERIFICATION nodes for all verification output leaves
+    5. Builds a type registry for all paths (including non-leaf paths for hydration)
+
+    A definition whose output type has no leaves (e.g. an empty root model) gets a
+    DefinitionSpec with empty `outputs` and no node.
 
     Args:
         project: The user-facing Project object.
 
     Returns:
-        A GraphSpec containing all nodes and their dependencies.
+        A GraphSpec containing all definitions, their nodes and the dependencies.
 
     Example:
         >>> project = Project(name="MyProject")
@@ -101,12 +116,14 @@ def build_graph_spec(project: Project) -> GraphSpec:  # noqa: C901, PLR0912
 
     """
     nodes: dict[ProjectPath, NodeSpec] = {}
+    definitions: dict[DefinitionId, DefinitionSpec] = {}
     type_registry: dict[ProjectPath, TypeForm[Any]] = {}
 
     for scope_name, scope in project.scopes.items():
-        # 1. Create MODEL nodes for root model leaf paths
+        # 1. Root model: one definition, one MODEL node per leaf path
         root_model = scope.get_root_model()
         field_metadata_by_leaf = collect_field_metadata(root_model)
+        model_outputs: list[ProjectPath] = []
         for leaf_parts in iter_leaf_path_parts(root_model):
             leaf_ppath = ProjectPath(
                 scope=scope_name,
@@ -119,114 +136,62 @@ def build_graph_spec(project: Project) -> GraphSpec:  # noqa: C901, PLR0912
                 kind=NodeKind.MODEL,
                 dependencies=frozenset(),
                 output_type=leaf_type,
-                compute_fn=None,
-                param_mapping={},
-                engine_metadata={},
-                user_metadata=scope.root_model_metadata,
                 field_metadata=field_metadata_by_leaf.get(leaf_parts, {}),
             )
             type_registry[leaf_ppath] = leaf_type
+            model_outputs.append(leaf_ppath)
 
-        # 2. Create CALCULATION nodes
-        for calc_name, calc in scope.calculations.items():
+        model_id = DefinitionId(scope=scope_name, root="$")
+        definitions[model_id] = DefinitionSpec(
+            id=model_id,
+            kind=NodeKind.MODEL,
+            output_type=root_model,
+            outputs=tuple(model_outputs),
+            user_metadata=scope.root_model_metadata,
+        )
+
+        # 2. Calculations and verifications: one definition, one node per output leaf path
+        functions: list[tuple[NodeKind, str, Calculation[Any, ...] | Verification[Any, ...]]] = [
+            *((NodeKind.CALCULATION, f"@{name}", calc) for name, calc in scope.calculations.items()),
+            *((NodeKind.VERIFICATION, f"?{name}", verif) for name, verif in scope.verifications.items()),
+        ]
+        for kind, root, function in functions:
             # Collect all input leaf paths as dependencies
-            deps = _collect_input_leaf_paths(calc.dep_ppaths, project)
+            deps = frozenset(_collect_input_leaf_paths(function.dep_ppaths, project))
 
             # Register types for all dependency paths (including non-leaf paths)
             # This is needed for hydration of nested models
-            for dep_ppath in calc.dep_ppaths.values():
+            for dep_ppath in function.dep_ppaths.values():
                 if dep_ppath not in type_registry:
                     type_registry[dep_ppath] = project.get_type(dep_ppath)
 
-            # Create a node for each output leaf path
-            for leaf_parts in iter_leaf_path_parts(calc.output_type):
-                leaf_ppath = ProjectPath(
-                    scope=scope_name,
-                    path=CalcPath(root=f"@{calc_name}", parts=leaf_parts),
-                )
+            path_type = CalcPath if kind == NodeKind.CALCULATION else VerificationPath
+            outputs: list[ProjectPath] = []
+            for leaf_parts in iter_leaf_path_parts(function.output_type):
+                leaf_ppath = ProjectPath(scope=scope_name, path=path_type(root=root, parts=leaf_parts))
                 leaf_type = _get_leaf_type(project, leaf_ppath)
 
-                # Build engine metadata
-                engine_metadata: dict[str, Any] = {
-                    # Store the full output type for decomposition during evaluation
-                    "root_output_type": calc.output_type,
-                }
-                # Convert assumed_refs to ProjectPaths for the evaluation engine
-                if calc.assumed_refs:
-                    assumed_paths = []
-                    for ref in calc.assumed_refs:
-                        # Use the scope from Ref, or default to the calculation's scope
-                        ref_scope = ref.scope if ref.scope is not None else scope_name
-                        verif_ppath = ProjectPath(
-                            scope=ref_scope,
-                            path=parse_path(ref.path),
-                        )
-                        assumed_paths.append(verif_ppath)
-                    engine_metadata["assumed_verification_paths"] = assumed_paths
-
-                nodes[leaf_ppath] = NodeSpec(
-                    id=leaf_ppath,
-                    kind=NodeKind.CALCULATION,
-                    dependencies=frozenset(deps),
-                    output_type=leaf_type,
-                    compute_fn=calc.func,
-                    param_mapping=dict(calc.dep_ppaths),
-                    engine_metadata=engine_metadata,
-                    user_metadata=calc.metadata,
-                )
+                nodes[leaf_ppath] = NodeSpec(id=leaf_ppath, kind=kind, dependencies=deps, output_type=leaf_type)
                 type_registry[leaf_ppath] = leaf_type
+                outputs.append(leaf_ppath)
 
-        # 3. Create VERIFICATION nodes
-        for verif_name, verif in scope.verifications.items():
-            # Collect all input leaf paths as dependencies
-            deps = _collect_input_leaf_paths(verif.dep_ppaths, project)
-
-            # Register types for all dependency paths (including non-leaf paths)
-            for dep_ppath in verif.dep_ppaths.values():
-                if dep_ppath not in type_registry:
-                    type_registry[dep_ppath] = project.get_type(dep_ppath)
-
-            # Create a node for each output leaf path
-            for leaf_parts in iter_leaf_path_parts(verif.output_type):
-                leaf_ppath = ProjectPath(
-                    scope=scope_name,
-                    path=VerificationPath(root=f"?{verif_name}", parts=leaf_parts),
-                )
-                leaf_type = _get_leaf_type(project, leaf_ppath)
-
-                # Build engine metadata
-                engine_metadata: dict[str, Any] = {
-                    "xfail": verif.xfail,
-                    # Store the full output type for decomposition during evaluation
-                    "root_output_type": verif.output_type,
-                }
-                # Convert assumed_refs to ProjectPaths for the evaluation engine
-                if verif.assumed_refs:
-                    assumed_paths = []
-                    for ref in verif.assumed_refs:
-                        # Use the scope from Ref, or default to the verification's scope
-                        ref_scope = ref.scope if ref.scope is not None else scope_name
-                        verif_ppath = ProjectPath(
-                            scope=ref_scope,
-                            path=parse_path(ref.path),
-                        )
-                        assumed_paths.append(verif_ppath)
-                    engine_metadata["assumed_verification_paths"] = assumed_paths
-
-                nodes[leaf_ppath] = NodeSpec(
-                    id=leaf_ppath,
-                    kind=NodeKind.VERIFICATION,
-                    dependencies=frozenset(deps),
-                    output_type=leaf_type,
-                    compute_fn=verif.func,
-                    param_mapping=dict(verif.dep_ppaths),
-                    engine_metadata=engine_metadata,
-                    user_metadata=verif.metadata,
-                )
-                type_registry[leaf_ppath] = leaf_type
+            definition_id = DefinitionId(scope=scope_name, root=root)
+            definitions[definition_id] = DefinitionSpec(
+                id=definition_id,
+                kind=kind,
+                # The full output type, used to decompose the result during evaluation
+                output_type=function.output_type,
+                outputs=tuple(outputs),
+                param_mapping=dict(function.dep_ppaths),
+                assumed=_assumed_definitions(scope_name, function.assumed_refs),
+                compute_fn=function.func,
+                xfail=getattr(function, "xfail", False),
+                user_metadata=function.metadata,
+            )
 
     return GraphSpec(
         nodes=nodes,
+        definitions=definitions,
         scope_names=tuple(project.scopes.keys()),
         type_registry=type_registry,
     )
