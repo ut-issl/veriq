@@ -263,8 +263,22 @@ def get_node_detail(project: Project, path: ProjectPath) -> NodeDetail:
         output_type=node.output_type,
         direct_dependencies=graph.predecessors(path),
         direct_dependents=graph.successors(path),
-        engine_metadata=dict(node.engine_metadata),
+        engine_metadata=_engine_metadata(spec, path),
     )
+
+
+def _engine_metadata(spec: GraphSpec, path: ProjectPath) -> dict[str, Any]:
+    """What `veriq show` reports about the definition of a node (nothing for a root model)."""
+    definition = spec.get_definition(path)
+    if definition.kind == NodeKind.MODEL:
+        return {}
+    metadata: dict[str, Any] = {}
+    if definition.kind == NodeKind.VERIFICATION:
+        metadata["xfail"] = definition.xfail
+    metadata["root_output_type"] = definition.output_type
+    if definition.assumed:
+        metadata["assumed_verification_paths"] = sorted(str(assumed) for assumed in definition.assumed)
+    return metadata
 
 
 def _find_matching_leaf_paths(spec: GraphSpec, prefix_path: ProjectPath) -> list[ProjectPath]:

@@ -5,11 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ._definition_spec import DefinitionId
+
 if TYPE_CHECKING:
     from typing_extensions import TypeForm
 
     from veriq._path import ProjectPath
 
+    from ._definition_spec import DefinitionSpec
     from ._node_spec import NodeKind, NodeSpec
 
 
@@ -17,14 +20,18 @@ if TYPE_CHECKING:
 class GraphSpec:
     """Specification of the entire computation graph.
 
-    This is an immutable collection of NodeSpecs that fully describes
-    the computation graph. It can be:
+    This is an immutable collection that fully describes the computation graph at two
+    levels: `definitions` holds what the user declared (one entry per root model,
+    calculation and verification), `nodes` holds the output leaves they expand to,
+    which is the granularity of evaluation. It can be:
     - Validated for correctness
     - Transformed into a DependencyGraph for evaluation
     - (Future) Serialized/deserialized for caching
 
     Attributes:
         nodes: Mapping from node ID (ProjectPath) to NodeSpec.
+        definitions: Mapping from definition ID to DefinitionSpec. A definition whose
+            output type has no leaves has an entry here but no node.
         scope_names: Tuple of scope names in the graph.
         type_registry: Mapping from ProjectPath to type for type resolution.
             This allows looking up types at any path without traversing
@@ -33,6 +40,7 @@ class GraphSpec:
     Example:
         >>> spec = GraphSpec(
         ...     nodes={path1: node1, path2: node2},
+        ...     definitions={definition1.id: definition1, definition2.id: definition2},
         ...     scope_names=("Power", "Thermal"),
         ...     type_registry={path1: float, path2: bool},
         ... )
@@ -42,6 +50,7 @@ class GraphSpec:
     """
 
     nodes: dict[ProjectPath, NodeSpec] = field(default_factory=dict)
+    definitions: dict[DefinitionId, DefinitionSpec] = field(default_factory=dict)
     scope_names: tuple[str, ...] = field(default_factory=tuple)
     type_registry: dict[ProjectPath, TypeForm[Any]] = field(default_factory=dict)
 
@@ -59,6 +68,21 @@ class GraphSpec:
 
         """
         return self.nodes[path]
+
+    def get_definition(self, path: ProjectPath) -> DefinitionSpec:
+        """Get the definition a path belongs to.
+
+        Args:
+            path: The ID of a node, or any other path below a definition's root.
+
+        Returns:
+            The DefinitionSpec of the root model, calculation or verification.
+
+        Raises:
+            KeyError: If the graph has no such definition.
+
+        """
+        return self.definitions[DefinitionId.from_path(path)]
 
     def get_nodes_by_kind(self, kind: NodeKind) -> list[NodeSpec]:
         """Get all nodes of a specific kind.

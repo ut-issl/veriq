@@ -305,7 +305,7 @@ class PowerModel(BaseModel):
     battery: Annotated[Battery, vq.Meta({"owner": "power-team"})]  # inherited by battery.*
 ```
 
-The resolved metadata appears as `NodeSpec.field_metadata` on the corresponding MODEL leaf nodes of the dependency graph. It is kept separate from `@scope.root_model(metadata=...)`, which is shared by all leaves of the root model.
+The resolved metadata appears as `NodeSpec.field_metadata` on the corresponding MODEL leaf nodes of the dependency graph. It is kept separate from `@scope.root_model(metadata=...)`, which belongs to the root model as a whole and is stored once, as `DefinitionSpec.user_metadata` of the root model (`graph_spec.get_definition(leaf_path)`).
 
 ### Value provenance (`provenance` table)
 
